@@ -4,3 +4,4 @@ package-lock.json
 vite-dev.err.log
 vite-dev.log
 /dist
+/tse_tmp

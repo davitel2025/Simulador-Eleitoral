@@ -512,7 +512,7 @@ export function StateMapCenter({
             const pathVotes = municipalityVotes?.[pathItem.code] ?? officialVotes;
             const isTie = hasMunicipalityTie(pathVotes);
             const paintedId = isTie ? null : municipalityPaint[pathItem.code] ?? officialWinner;
-            const paintedCandidate = candidateById[paintedId];
+            const paintedCandidate = paintedId !== null ? candidateById[paintedId] : undefined;
             const paintedPct = paintedId ? pathVotes?.[paintedId] ?? 55 : 0;
             const winnerIndex = paintedId ? getCandidateIndex(candidateById, paintedId) : 0;
             const fill = showMunicipalityPaint && isTie

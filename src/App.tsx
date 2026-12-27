@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MotionConfig } from "framer-motion";
 import { InitialScreen } from "./components/screens/InitialScreen";
 import { CandidateSetupScreen } from "./components/screens/CandidateSetupScreen";
 import { ElectionSimulator } from "./components/screens/ElectionSimulator";
@@ -114,49 +115,55 @@ export default function App() {
 
   if (!electionRound) {
     return (
-      <InitialScreen
-        onSelect={setElectionRound}
-        onSelectScenario={handleSelectScenario}
-        onImportScenario={handleImportScenario}
-      />
+      <MotionConfig reducedMotion="user">
+        <InitialScreen
+          onSelect={setElectionRound}
+          onSelectScenario={handleSelectScenario}
+          onImportScenario={handleImportScenario}
+        />
+      </MotionConfig>
     );
   }
 
   if (!setupComplete) {
     return (
-      <CandidateSetupScreen
-        round={electionRound}
-        initialCandidates={candidates}
-        onComplete={(newCandidates) => {
-          setCandidates(newCandidates);
-          setSetupComplete(true);
-        }}
-        onBack={() => {
-          setElectionRound(null);
-          setLoadedScenario(null);
-          setInitialResults(null);
-          setCandidates([]);
-        }}
-      />
+      <MotionConfig reducedMotion="user">
+        <CandidateSetupScreen
+          round={electionRound}
+          initialCandidates={candidates}
+          onComplete={(newCandidates) => {
+            setCandidates(newCandidates);
+            setSetupComplete(true);
+          }}
+          onBack={() => {
+            setElectionRound(null);
+            setLoadedScenario(null);
+            setInitialResults(null);
+            setCandidates([]);
+          }}
+        />
+      </MotionConfig>
     );
   }
 
   return (
-    <ElectionSimulator
-      round={electionRound}
-      candidates={candidates}
-      loadedScenario={loadedScenario}
-      initialResults={initialResults}
-      onImportScenario={handleImportScenario}
-      onCandidatesChange={setCandidates}
-      onRoundChange={setElectionRound}
-      onRestart={() => {
-        setElectionRound(null);
-        setSetupComplete(false);
-        setCandidates([]);
-        setLoadedScenario(null);
-        setInitialResults(null);
-      }}
-    />
+    <MotionConfig reducedMotion="user">
+      <ElectionSimulator
+        round={electionRound}
+        candidates={candidates}
+        loadedScenario={loadedScenario}
+        initialResults={initialResults}
+        onImportScenario={handleImportScenario}
+        onCandidatesChange={setCandidates}
+        onRoundChange={setElectionRound}
+        onRestart={() => {
+          setElectionRound(null);
+          setSetupComplete(false);
+          setCandidates([]);
+          setLoadedScenario(null);
+          setInitialResults(null);
+        }}
+      />
+    </MotionConfig>
   );
 }

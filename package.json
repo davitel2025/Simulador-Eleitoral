@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "node scripts/run-tests.mjs",
     "build:docs": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-docs.ps1",
     "preview": "vite preview",
     "deploy": "npm run build:docs"

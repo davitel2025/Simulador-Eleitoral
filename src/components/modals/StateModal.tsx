@@ -13,6 +13,7 @@ import type { Candidate, CandidateId, StateInfo, StateResult } from "../../types
 
 type StateModalProps = {
   stateInfo: StateInfo;
+  stateValidVotes?: number;
   initialResult?: StateResult;
   candidates: Candidate[];
   nationalCandidatePcts: Record<CandidateId, number>;
@@ -85,6 +86,7 @@ function StateMiniMap({
 
 export function StateModal({
   stateInfo,
+  stateValidVotes,
   initialResult,
   candidates,
   nationalCandidatePcts,
@@ -94,6 +96,10 @@ export function StateModal({
   onApplyToRegion,
   onToast,
 }: StateModalProps) {
+  const effectiveValidVotes =
+    stateValidVotes !== undefined && Number.isFinite(stateValidVotes)
+      ? Math.max(0, Math.round(stateValidVotes))
+      : stateInfo.validVotes2026;
   const initialVotes = useMemo(() => {
     if (initialResult) {
       return normalizeVotesForCandidates(
@@ -252,16 +258,16 @@ export function StateModal({
                   {stateInfo.region}
                 </span>
               </div>
-              <p className="mt-2 text-sm text-slate-400">
-                {stateInfo.voters.toLocaleString("pt-BR")} votos estimados
+              <p className="mt-2 text-sm text-slate-300 tabular-nums">
+                {effectiveValidVotes.toLocaleString("pt-BR")} votos válidos na base do cenário
               </p>
               {currentWinnerCandidate && (
-                <div className="mt-4 rounded-xl border border-white/10 bg-slate-900/70 p-3">
-                  <div className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">
-                    Previa do vencedor
+                <div className="mt-4 rounded-xl border border-slate-700/70 bg-[#0d1424] p-3">
+                  <div className="text-xs font-bold uppercase tracking-[0.18em] text-slate-400">
+                    Prévia do vencedor
                   </div>
-                  <div className="mt-1 text-2xl font-black" style={{ color: currentWinnerCandidate.color }}>
-                    {currentWinnerCandidate.name} - {formatPct(currentWinnerPct)}
+                  <div className="mt-1 text-2xl font-black tabular-nums" style={{ color: currentWinnerCandidate.color }}>
+                    {currentWinnerCandidate.name} — {formatPct(currentWinnerPct)}
                   </div>
                 </div>
               )}
@@ -348,10 +354,10 @@ export function StateModal({
                     </button>
                   </div>
                   <div className="flex items-center gap-3">
-                    <div className="text-right">
+                    <div className="text-right tabular-nums">
                       <div className="text-2xl font-black text-white">{formatPct(value)}</div>
-                      <div className="text-xs text-slate-400">
-                        {Math.round((value / 100) * stateInfo.voters).toLocaleString("pt-BR")} votos
+                      <div className="text-xs text-slate-300">
+                        {Math.round((value / 100) * effectiveValidVotes).toLocaleString("pt-BR")} votos válidos
                       </div>
                     </div>
                     <input

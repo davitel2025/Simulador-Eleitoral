@@ -27,9 +27,15 @@ import {
 } from "../../lib/utils";
 import {
   HISTORICAL_MUNICIPALITY_RESULTS,
+  HISTORICAL_NATIONAL_SUMMARY,
+  HISTORICAL_STATE_TURNOUT,
   getHistoricalMunicipalityCandidatePcts,
   getHistoricalWinnerCandidateId,
 } from "../../data/historicalElectionResults";
+import {
+  getValidVoteWeightByUF,
+  getYearSourceSummary,
+} from "../../lib/electorate";
 import type {
   Candidate,
   CandidateId,
@@ -110,6 +116,8 @@ function getHistoricalValidVotesForState(
   uf: string
 ): number | null {
   if (!scenarioKey) return null;
+  const turnout = HISTORICAL_STATE_TURNOUT[scenarioKey]?.[uf];
+  if (turnout && turnout.votosValidos > 0) return turnout.votosValidos;
   const cacheKey = `${scenarioKey}:${uf}`;
   const cached = historicalStateValidVotesCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -141,39 +149,38 @@ function getTouchDistance(touches: ReactTouchEvent<HTMLDivElement>["touches"]): 
   return Math.hypot(dx, dy);
 }
 
-// ─── Helper: votos de um estado conforme cenário ──────────────────────────────
-// Se o cenário tem nationalVoters + customStates, os voters já foram distribuídos
-// proporcionalmente na InitialScreen e gravados em customStates[].voters.
-// Portanto basta ler customStates normalmente.
+// ─── Helper: base de votos válidos de um estado conforme cenário, ano e turno ──
+// Separa eleitorado apto de votos válidos:
+// 1. Cenário personalizado: usa os votos válidos já distribuídos em customStates[].voters.
+// 2. Cenário histórico oficial (TSE 2018/2022/2026): usa votos válidos oficiais da UF no turno.
+// 3. Simulação livre / projeção (ex.: 2030): usa peso de votos válidos do ano/turno em electorate.ts.
 function getVotersForState(
   state: StateInfo,
-  scenario?: PoliticalScenario | null
+  scenario?: PoliticalScenario | null,
+  round: ElectionRound = "segundo"
 ): number {
   if (scenario?.customStates) {
     const custom = scenario.customStates.find((cs) => cs.uf === state.uf);
-    if (custom) return custom.voters;
+    if (custom) return Math.max(0, custom.voters);
   }
   const historicalTotal = getHistoricalValidVotesForState(
     scenario?.municipalityResultStrategy,
     state.uf
   );
   if (historicalTotal !== null && historicalTotal > 0) return historicalTotal;
-  const base = scenario?.year === 2018
-    ? state.voters2018
-    : scenario?.year === 2022
-      ? state.voters2022
-      : state.voters;
-  if (scenario?.nationalVoters) {
-    const baseTotal = STATES.reduce((sum, current) => {
-      if (scenario.year === 2018) return sum + current.voters2018;
-      if (scenario.year === 2022) return sum + current.voters2022;
-      return sum + current.voters;
-    }, 0);
+
+  const targetYear = scenario?.year ?? 2026;
+  const targetRound = scenario?.round ?? round;
+  const base = getValidVoteWeightByUF(state.uf, targetYear, targetRound);
+
+  if (scenario?.nationalVoters && scenario.nationalVoters > 0) {
+    const baseTotal = STATES.reduce(
+      (sum, current) => sum + getValidVoteWeightByUF(current.uf, targetYear, targetRound),
+      0
+    );
     return baseTotal > 0 ? Math.round((base / baseTotal) * scenario.nationalVoters) : base;
   }
-  if (scenario?.year === 2018) return state.voters2018;
-  if (scenario?.year === 2022) return state.voters2022;
-  return state.voters;
+  return base;
 }
 
 // ─── Helper: estados ativos ───────────────────────────────────────────────────
@@ -241,6 +248,9 @@ export function ElectionSimulator({
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [neonStates, setNeonStates] = useState(true);
   const [showRegionBorders, setShowRegionBorders] = useState(false);
+  const [includeExteriorZZ, setIncludeExteriorZZ] = useState(
+    () => Boolean(loadedScenario?.municipalityResultStrategy && loadedScenario?.includeExteriorZZ !== false)
+  );
   const [mapTooltip, setMapTooltip] = useState<MapTooltip | null>(null);
   const [contextMenu, setContextMenu] = useState<MapContextMenu>(null);
   const [municipalityContextMenu, setMunicipalityContextMenu] =
@@ -647,7 +657,10 @@ export function ElectionSimulator({
     setMunicipalityPaths([]);
     setMunicipalitiesLoadError(false);
     setMapTooltip(null);
-  }, [loadedScenario?.id]);
+    setIncludeExteriorZZ(
+      Boolean(loadedScenario?.municipalityResultStrategy && loadedScenario?.includeExteriorZZ !== false)
+    );
+  }, [loadedScenario?.id, loadedScenario?.municipalityResultStrategy, loadedScenario?.includeExteriorZZ]);
 
   useEffect(() => {
     if (!mapMunicipalityMode || municipalityPaths.length > 0) return;
@@ -759,9 +772,16 @@ export function ElectionSimulator({
     });
   }, [candidates]);
 
-  // ── Totais nacionais ─────────────────────────────────────────────────────
-  // Se o cenário tem nationalVoters, usa esse total como base para os votos
-  // (os voters por estado já foram distribuídos proporcionalmente)
+  // ── Totais nacionais (votos válidos por UF + Exterior ZZ explícito quando ativo) ──
+  const historicalSummary = loadedScenario?.municipalityResultStrategy
+    ? HISTORICAL_NATIONAL_SUMMARY[loadedScenario.municipalityResultStrategy]
+    : null;
+
+  const yearSourceSummary = useMemo(
+    () => getYearSourceSummary(loadedScenario?.year ?? 2026, round),
+    [loadedScenario?.year, round]
+  );
+
   const national = useMemo(() => {
     const candidateVotes: Record<CandidateId, number> = {};
     candidates.forEach((c) => { candidateVotes[c.id] = 0; });
@@ -772,11 +792,23 @@ export function ElectionSimulator({
       const result = results[state.uf];
       if (!result || result.excluded) continue;
       statesCounted += 1;
-      const votersCount = getVotersForState(state, loadedScenario);
+      const votersCount = getVotersForState(state, loadedScenario, round);
       totalVoters += votersCount;
       Object.entries(result.votes).forEach(([candidateId, pct]) => {
         const id = Number(candidateId);
         candidateVotes[id] = (candidateVotes[id] || 0) + (pct / 100) * votersCount;
+      });
+    }
+
+    // Regra explícita para Exterior (ZZ): entra rotulado quando cenário oficial TSE
+    // está ativo e includeExteriorZZ === true; nunca some nem soma duas vezes em silêncio.
+    let exteriorZZValidVotes = 0;
+    if (historicalSummary && includeExteriorZZ && statesCounted > 0) {
+      exteriorZZValidVotes = historicalSummary.exteriorZZ.votosValidos;
+      totalVoters += exteriorZZValidVotes;
+      candidates.forEach((candidate) => {
+        const zzVotes = historicalSummary.exteriorZZ.candidateVotes[candidate.number] ?? 0;
+        candidateVotes[candidate.id] = (candidateVotes[candidate.id] || 0) + zzVotes;
       });
     }
 
@@ -788,51 +820,16 @@ export function ElectionSimulator({
         totalVotes > 0 ? (candidateVotes[numId] / totalVotes) * 100 : 0;
     });
 
-    const canUseNationalOverride =
-      loadedScenario?.nationalResults &&
-      loadedScenario?.results &&
-      statesCounted === activeStates.length &&
-      activeStates.every((state) => {
-        const result = results[state.uf];
-        const source = loadedScenario.results?.[state.uf];
-        if (!result || !source || result.excluded) return false;
-        const sourceTotal = Object.values(source).reduce((sum, value) => sum + value, 0);
-        return candidates.every((candidate, index) =>
-          Math.abs(
-            (result.votes[candidate.id] ?? 0) -
-            (sourceTotal > 0 ? ((source[index + 1] ?? 0) / sourceTotal) * 100 : 0)
-          ) < 0.001
-        );
-      });
-
-    if (canUseNationalOverride) {
-      const overrideTotal = loadedScenario.nationalVoters ?? totalVotes;
-      const overrideVotes: Record<CandidateId, number> = {};
-      const overridePcts: Record<CandidateId, number> = {};
-      candidates.forEach((candidate, index) => {
-        const pct = loadedScenario.nationalResults?.[index + 1] ?? 0;
-        overridePcts[candidate.id] = pct;
-        overrideVotes[candidate.id] = (pct / 100) * overrideTotal;
-      });
-      return {
-        candidateVotes: overrideVotes,
-        candidatePcts: overridePcts,
-        totalVotes: overrideTotal,
-        totalVoters,
-        statesCounted,
-        winner: getWinner(overridePcts),
-      };
-    }
-
     return {
       candidateVotes,
       candidatePcts,
       totalVotes,
       totalVoters,
       statesCounted,
+      exteriorZZValidVotes,
       winner: getWinner(candidatePcts),
     };
-  }, [results, candidates, loadedScenario, activeStates]);
+  }, [results, candidates, loadedScenario, activeStates, round, historicalSummary, includeExteriorZZ]);
 
   useEffect(() => {
     if (initialNationalSnapshotRef.current || candidates.length === 0) return;
@@ -1371,7 +1368,7 @@ export function ElectionSimulator({
       const result = results[state.uf];
       if (result && !result.excluded) {
         current.statesCounted += 1;
-        const votersCount = getVotersForState(state, loadedScenario);
+        const votersCount = getVotersForState(state, loadedScenario, round);
         Object.entries(result.votes).forEach(([id, pct]) => {
           const numId = Number(id);
           current.votes[numId] += (pct / 100) * votersCount;
@@ -1496,73 +1493,99 @@ export function ElectionSimulator({
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-zinc-950 text-slate-100">
-      {/* ── Header ──────────────────────────────────────────────────────── */}
-      <header className="sticky top-0 z-30 border-b border-slate-700/50 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 px-4 py-4 shadow-2xl backdrop-blur-xl md:px-6">
-        <div className="mx-auto flex w-full max-w-[1800px] flex-col gap-4 xl:flex-row xl:items-center">
-          <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 shadow-lg shadow-emerald-500/25">
+    <div className="electoral-grid-bg min-h-screen w-full overflow-x-clip bg-[#070b14] text-slate-100">
+      {/* ── Header de Apuração ──────────────────────────────────────────── */}
+      <header className="sticky top-0 z-30 border-b border-slate-700/60 bg-[#0a101e]/95 px-4 py-3.5 shadow-2xl backdrop-blur-xl md:px-6">
+        <div className="mx-auto flex w-full max-w-[1800px] flex-col gap-3.5 xl:flex-row xl:items-center">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 shadow-lg">
               <svg
-                className="h-6 w-6 text-white"
+                className="h-5 w-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth={2}
+                strokeWidth={2.2}
+                aria-hidden="true"
               >
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <circle cx="12" cy="12" r="3" />
+                <rect x="4" y="4" width="16" height="16" rx="2.5" />
+                <path d="M9 12l2 2 4-4" />
               </svg>
             </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-emerald-400">
-                {round === "primeiro" ? "Primeiro" : "Segundo"} Turno
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em]">
+                <span className={loadedScenario?.isOfficial ? "text-emerald-300" : "text-amber-300"}>
+                  {loadedScenario?.isOfficial
+                    ? `Oficial TSE ${scenarioYear ?? 2026}`
+                    : yearSourceSummary.badge}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300">{roundLabel}</span>
                 {loadedScenario?.isCustom && (
-                  <span className="ml-2 text-purple-400">• Cenário Personalizado</span>
+                  <span className="text-slate-300">· Cenário personalizado</span>
                 )}
-                {loadedScenario?.nationalVoters && (
-                  <span className="ml-2 text-violet-400">
-                    • {loadedScenario.nationalVoters.toLocaleString("pt-BR")} eleitores nacionais
-                  </span>
+                {historicalSummary && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeExteriorZZ((prev) => !prev)}
+                    aria-pressed={includeExteriorZZ}
+                    title="Alternar inclusão explícita dos votos do Exterior (ZZ) no total nacional"
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-black tracking-normal normal-case transition ${
+                      includeExteriorZZ
+                        ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                        : "border-slate-600 bg-slate-800 text-slate-300 hover:border-slate-400"
+                    }`}
+                  >
+                    {includeExteriorZZ
+                      ? `Exterior (ZZ): +${historicalSummary.exteriorZZ.votosValidos.toLocaleString("pt-BR")}`
+                      : "Exterior (ZZ): fora"}
+                  </button>
                 )}
-              </p>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-black tracking-tight text-white">
-                  {loadedScenario?.name ?? `Brasil ${scenarioYear ?? 2026}`}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+                <h1 className="truncate text-xl font-black tracking-tight text-white sm:text-2xl">
+                  {loadedScenario?.name ?? `Simulação Brasil ${scenarioYear ?? 2026}`}
                 </h1>
-                <span className={`rounded-full border px-3 py-1 text-xs font-black ${roundBadgeClass}`} style={{ boxShadow: "0 0 12px currentColor" }}>
+                <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-black ${roundBadgeClass}`}>
                   {roundLabel}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex-1 space-y-2">
-            <div className="flex items-end justify-between text-xs font-bold">
-              {sortedCandidates.slice(0, 3).map((candidate) => {
-                const pct = national.candidatePcts[candidate.id] || 0;
-                return (
-                  <div
-                    key={candidate.id}
-                    className="flex items-center gap-2"
-                    style={{ color: candidate.color }}
-                  >
-                    <div className="text-lg font-black">{formatPct(pct)}</div>
-                    <span className="hidden md:inline">{candidate.name}</span>
-                  </div>
-                );
-              })}
-              <div className={`rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold text-slate-400 ${national.statesCounted < totalActiveStates ? "animate-pulse" : ""}`}>
-                <span className="mr-1">MAP</span>
-                {national.statesCounted} estados preenchidos de {totalActiveStates}
+          <div className="flex-1 space-y-2 min-w-0">
+            <div className="flex flex-wrap items-end justify-between gap-2 text-xs font-bold">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                {sortedCandidates.slice(0, 3).map((candidate) => {
+                  const pct = national.candidatePcts[candidate.id] || 0;
+                  return (
+                    <div
+                      key={candidate.id}
+                      className="flex items-baseline gap-1.5 tabular-nums"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0 self-center"
+                        style={{ backgroundColor: candidate.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-base font-black text-white sm:text-lg">
+                        {formatPct(pct)}
+                      </span>
+                      <span className="hidden text-slate-300 md:inline">{candidate.name}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="rounded-full border border-slate-700/80 bg-[#0d1424] px-3 py-1 text-xs font-bold text-slate-300 tabular-nums">
+                {national.statesCounted}/{totalActiveStates} UFs apuradas
               </div>
             </div>
-            <div className="relative h-5 overflow-hidden rounded-full bg-slate-800/80 shadow-inner flex">
+            <div className="relative flex h-4 overflow-hidden rounded-full bg-slate-800/90 shadow-inner">
               {sortedCandidates.map((candidate) => {
                 const pct = national.candidatePcts[candidate.id] || 0;
                 return (
                   <motion.div
                     key={candidate.id}
-                    className="h-full transition-all duration-700 ease-in-out"
+                    className="h-full"
                     style={{ backgroundColor: candidate.color, width: `${pct}%` }}
                     initial={{ width: 0 }}
                     animate={{ width: `${pct}%` }}
@@ -1573,25 +1596,25 @@ export function ElectionSimulator({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
-              className="rounded-xl border border-white/15 bg-gradient-to-r from-slate-800 to-slate-700/50 px-4 py-2.5 text-sm font-semibold text-slate-200 shadow-lg transition-all hover:bg-slate-700"
+              className="rounded-xl border border-slate-700 bg-[#131d31] px-3.5 py-2 text-xs font-bold text-slate-100 shadow transition hover:border-slate-500 hover:bg-slate-800"
             >
               Candidatos
             </button>
             <button
               type="button"
               onClick={() => setNationalPhotoOpen(true)}
-              className="rounded-xl bg-gradient-to-r from-violet-600 to-violet-700 px-4 py-2.5 text-sm font-semibold text-white shadow-lg transition-all hover:scale-105"
+              className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-black text-emerald-200 shadow transition hover:bg-emerald-500/25"
             >
               Foto Nacional
             </button>
             <button
               type="button"
               onClick={() => setRegionalPhotoOpen(true)}
-              className="rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 px-4 py-2.5 text-sm font-semibold text-white shadow-lg transition-all hover:scale-105"
+              className="rounded-xl border border-sky-400/40 bg-sky-500/15 px-3.5 py-2 text-xs font-black text-sky-200 shadow transition hover:bg-sky-500/25"
             >
               Foto Regional
             </button>
@@ -1685,32 +1708,32 @@ export function ElectionSimulator({
       {/* ── Main ────────────────────────────────────────────────────────── */}
       <main className="mx-auto grid w-full max-w-[1800px] grid-cols-1 gap-6 px-4 py-6 xl:grid-cols-[320px_minmax(0,1fr)] xl:px-6">
         {/* Sidebar */}
-        <aside className="max-h-[calc(100vh-180px)] overflow-y-auto rounded-2xl border border-white/10 bg-gradient-to-b from-slate-900/80 to-slate-900/40 p-4 shadow-2xl backdrop-blur-sm">
+        <aside className="max-h-[calc(100vh-170px)] overflow-y-auto rounded-2xl border border-slate-700/60 bg-[#0d1424]/95 p-4 shadow-2xl">
           <div className="mb-4">
-            <h2 className="mb-3 text-sm font-black uppercase tracking-[0.18em] text-slate-400">
-              Acoes rapidas
+            <h2 className="mb-3 text-xs font-black uppercase tracking-[0.18em] text-slate-300">
+              Ações rápidas
             </h2>
             <div className="grid gap-2">
               <button
                 type="button"
                 onClick={handleFillAllRandom}
-                className="rounded-xl border border-violet-400/30 bg-violet-500/10 px-3 py-2.5 text-left text-xs font-black text-violet-200 transition hover:bg-violet-500/20"
+                className="rounded-xl border border-slate-700 bg-[#131d31] px-3 py-2.5 text-left text-xs font-bold text-slate-100 transition hover:border-emerald-400/60 hover:bg-slate-800"
               >
-                Preencher todos aleatorio
+                Preencher todos aleatório
               </button>
               <button
                 type="button"
                 onClick={handleClearAllStates}
-                className="rounded-xl border border-red-400/30 bg-red-500/10 px-3 py-2.5 text-left text-xs font-black text-red-200 transition hover:bg-red-500/20"
+                className="rounded-xl border border-red-400/35 bg-red-500/10 px-3 py-2.5 text-left text-xs font-bold text-red-200 transition hover:bg-red-500/20"
               >
                 Zerar todos os estados
               </button>
               <button
                 type="button"
                 onClick={handleCopyScenarioLink}
-                className="rounded-xl border border-sky-400/30 bg-sky-500/10 px-3 py-2.5 text-left text-xs font-black text-sky-200 transition hover:bg-sky-500/20"
+                className="rounded-xl border border-sky-400/35 bg-sky-500/10 px-3 py-2.5 text-left text-xs font-bold text-sky-200 transition hover:bg-sky-500/20"
               >
-                Copiar link do cenario
+                Copiar link do cenário
               </button>
             </div>
           </div>
@@ -1855,7 +1878,7 @@ export function ElectionSimulator({
                     : "border-white/15 bg-black/60 text-slate-200 hover:bg-white/10"
                 }`}
               >
-                RegiÃµes
+                Regiões
               </button>
             </div>
 
@@ -1967,10 +1990,10 @@ export function ElectionSimulator({
                       </div>
                     </div>
                   </div>
-                  <div className="mb-3 text-xs font-semibold text-slate-300">
+                  <div className="mb-3 text-xs font-semibold text-slate-300 tabular-nums">
                     {mapTooltip.municipalityCode
                       ? "Resultado municipal oficial TSE"
-                      : `${getVotersForState(hoveredStateInfo, loadedScenario).toLocaleString("pt-BR")} eleitores`}
+                      : `${getVotersForState(hoveredStateInfo, loadedScenario, round).toLocaleString("pt-BR")} votos válidos`}
                   </div>
                   {mapTooltip.municipalityCode ? (
                     hoveredMunicipalityWinner ? (
@@ -2049,8 +2072,8 @@ export function ElectionSimulator({
                     </div>
                   )}
                   {hoveredResult?.excluded && (
-                    <div className="mt-2 rounded border border-red-400/30 px-2 py-1 text-xs font-black text-red-400">
-                      ExcluÃ­do da contagem nacional
+                    <div className="mt-2 rounded border border-red-400/30 px-2 py-1 text-xs font-black text-red-300">
+                      Excluído da contagem nacional
                     </div>
                   )}
                 </motion.div>
@@ -2556,7 +2579,7 @@ export function ElectionSimulator({
                       {mapMunicipalityMode
                         ? "Modo município pode exigir mais desempenho em dispositivos simples."
                         : null}
-                      <div className="mb-1">Intensidade da vitÃ³ria</div>
+                      <div className="mb-1">Intensidade da vitória</div>
                       <div className="h-2 w-32 rounded-full bg-gradient-to-r from-white/80 via-slate-400 to-slate-900" />
                       <div className="mt-1 flex w-32 justify-between">
                         <span>Apertada</span>
@@ -3094,20 +3117,53 @@ export function ElectionSimulator({
                   })}
                 </div>
 
-                <div className="mt-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4 text-center">
-                  <div className="text-sm text-slate-500">
+                <div className="mt-4 rounded-2xl border border-slate-700/70 bg-[#0d1424] p-5 text-center">
+                  <div className="text-xs font-black uppercase tracking-[0.16em] text-slate-400">
                     Total de votos válidos contabilizados
                   </div>
-                  <div className="text-3xl font-black text-white">
+                  <div className="mt-1 text-3xl font-black text-white tabular-nums">
                     {Math.round(national.totalVotes).toLocaleString("pt-BR")}
                   </div>
-                  <div className="text-xs text-slate-500 mt-1">
+                  <div className="mt-1 text-xs text-slate-300 tabular-nums">
                     {national.statesCounted} de {totalActiveStates} estados preenchidos
+                    {national.exteriorZZValidVotes > 0 && (
+                      <span className="ml-2 font-bold text-emerald-300">
+                        · Inclui Exterior (ZZ): +{national.exteriorZZValidVotes.toLocaleString("pt-BR")}
+                      </span>
+                    )}
                   </div>
-                  {loadedScenario?.nationalVoters && (
-                    <div className="text-xs text-violet-400 mt-1">
-                      Eleitorado nacional configurado:{" "}
-                      {loadedScenario.nationalVoters.toLocaleString("pt-BR")}
+                  <div className="mt-2 text-xs text-slate-400">
+                    {loadedScenario?.sourceLabel ?? yearSourceSummary.sourceLabel}
+                    {!loadedScenario?.isOfficial && (
+                      <span className="block mt-1 text-[11px] text-amber-200/90">
+                        {yearSourceSummary.methodOneLine}
+                      </span>
+                    )}
+                  </div>
+                  {historicalSummary && (
+                    <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-800 pt-4 text-left sm:grid-cols-3 lg:grid-cols-6">
+                      {(() => {
+                        const ref = includeExteriorZZ
+                          ? historicalSummary.totalOfficial
+                          : historicalSummary.brazil27;
+                        return [
+                          { label: "Eleitorado apto", value: ref.aptos },
+                          { label: "Comparecimento", value: ref.comparecimento },
+                          { label: "Abstenções", value: ref.abstencoes },
+                          { label: "Votos válidos", value: ref.votosValidos },
+                          { label: "Brancos", value: ref.brancos },
+                          { label: "Nulos", value: ref.nulos },
+                        ].map((item) => (
+                          <div key={item.label} className="rounded-xl border border-slate-800 bg-[#080d18] p-2.5">
+                            <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                              {item.label}
+                            </div>
+                            <div className="mt-1 text-sm font-black text-white tabular-nums">
+                              {item.value.toLocaleString("pt-BR")}
+                            </div>
+                          </div>
+                        ));
+                      })()}
                     </div>
                   )}
                 </div>
@@ -3144,6 +3200,7 @@ export function ElectionSimulator({
           <StateModal
             key={`${selectedStateInfo.uf}-edit`}
             stateInfo={selectedStateInfo}
+            stateValidVotes={getVotersForState(selectedStateInfo, loadedScenario, round)}
             initialResult={results[selectedStateInfo.uf]}
             candidates={candidates}
             nationalCandidatePcts={national.candidatePcts}

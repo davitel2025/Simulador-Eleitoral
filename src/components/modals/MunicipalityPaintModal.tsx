@@ -28,18 +28,21 @@ type MunicipalityPercentageEditor = {
 type HoveredMunicipality = { name: string; x: number; y: number };
 
 const HISTORICAL_IMPORT_NUMBERS: Record<HistoricalMunicipalityScenarioKey, string[]> = {
-  "2018_1t": ["17", "13", "12", "45", "30", "15", "51", "18", "19", "50", "16", "27", "54"],
+  "2018_1t": ["17", "13", "12", "45", "30", "51", "15", "18", "19", "50", "16", "27", "54"],
   "2018": ["17", "13"],
-  "2022_1t": ["13", "22", "15", "12", "44", "30", "14", "21", "16", "27", "80"],
+  "2022_1t": ["13", "22", "15", "12", "44", "30", "14", "80", "21", "16", "27"],
   "2022": ["13", "22"],
+  "2026_1t": ["22", "13", "70", "14", "55", "30", "80", "16", "27", "21", "35", "29"],
+  "2026": ["13", "22"],
 };
 
-function getHistoricalBaseYear(key: HistoricalMunicipalityScenarioKey): "2018" | "2022" {
+function getHistoricalBaseYear(key: HistoricalMunicipalityScenarioKey): "2018" | "2022" | "2026" {
+  if (key.startsWith("2026")) return "2026";
   return key.startsWith("2022") ? "2022" : "2018";
 }
 
 function getHistoricalImportLabel(key: HistoricalMunicipalityScenarioKey): string {
-  return `${getHistoricalBaseYear(key)} (${key.includes("_1t") ? "1o turno" : "2o turno"})`;
+  return `${getHistoricalBaseYear(key)} (${key.includes("_1t") ? "1º turno" : "2º turno"})`;
 }
 
 function getHistoricalImportNumberForCandidate(
@@ -80,6 +83,21 @@ function getHistoricalImportNumberForCandidate(
     if (name.includes("vera") || party === "pstu") return "16";
     if (name.includes("eymael") || party === "dc") return "27";
     if (name.includes("leo") || party === "up") return "80";
+  }
+  if (getHistoricalBaseYear(keyToImport) === "2026") {
+    if (candidate.number === "17") return "22";
+    if (name.includes("bolsonaro") || party === "pl") return "22";
+    if (name.includes("lula") || name.includes("haddad") || party === "pt") return "13";
+    if (name.includes("cury") || party === "avante") return "70";
+    if (name.includes("renan") || party.includes("missao")) return "14";
+    if (name.includes("caiado") || party === "psd") return "55";
+    if (name.includes("zema") || party === "novo") return "30";
+    if (name.includes("samara") || party === "up") return "80";
+    if (name.includes("hertz") || party === "pstu") return "16";
+    if (name.includes("clariana") || party === "dc") return "27";
+    if (name.includes("edmilson") || party === "pcb") return "21";
+    if (name.includes("wilson") || party.includes("democrata")) return "35";
+    if (name.includes("rui") || party === "pco") return "29";
   }
   return fallbackNumber ?? candidate.number;
 }
@@ -125,7 +143,7 @@ export function MunicipalityPaintModal({
   const [percentageEditor, setPercentageEditor] = useState<MunicipalityPercentageEditor>(null);
   const isPaintingRef = useRef(false);
   const historicalImportOptions: HistoricalMunicipalityScenarioKey[] =
-    electionRound === "primeiro" ? ["2018_1t", "2022_1t"] : ["2018", "2022"];
+    electionRound === "primeiro" ? ["2018_1t", "2022_1t", "2026_1t"] : ["2018", "2022", "2026"];
 
   useEffect(() => {
     let active = true;
